@@ -72,12 +72,19 @@ const W = 540;
 let H = 960, SC = 1, DPR = 1, WRS = 1;
 const PR = 24, JX = 650, JY = 790, G = 1850, SEG = 160, EXT = 210, PXM = 20;
 const reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+// kalite kademesi: telefon yetişemezse önce çözünürlük düşer, sonra gölge/parlama kapanır
+let QLVL = 0, fAvg = 16, slowT = 0;
+function lowerQuality() {
+  QLVL++; fAvg = 16; slowT = 0;
+  if (QLVL >= 2) Object.defineProperty(ctx, 'shadowBlur', { get: () => 0, set() {}, configurable: true });
+  resize();
+}
 
 function resize() {
   const cw = fit.clientWidth || innerWidth, ch = fit.clientHeight || innerHeight;
   H = Math.max(860, Math.min(1200, W * ch / cw));
   SC = Math.min(cw / W, ch / H);
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  DPR = Math.min(window.devicePixelRatio || 1, [2, 1.5, 1][Math.min(QLVL, 2)]);
   WRS = Math.max(1, Math.min(2, DPR * SC));
   cv.style.width = (W * SC) + 'px';
   cv.style.height = (H * SC) + 'px';
@@ -701,11 +708,11 @@ function renderWall(side, i, s) {
     const path = [];
     while (y < y1 + 10) { path.push([edgeBase(side, y) + side * off, y]); y += 16 + hash(y, side + 72) * 14; off = clamp(off + (hash(y, side + 73) - .45) * 22, 4, 46); }
     g.lineJoin = 'round'; g.lineCap = 'round';
-    for (const [col, lw, blur] of [['#46cfff', 4, 16], ['#c8f6ff', 1.6, 6]]) {
-      g.shadowColor = '#3fd0ff'; g.shadowBlur = blur; g.strokeStyle = col; g.lineWidth = lw;
+    // parlama: shadowBlur yerine katmanlı yarı saydam çizgiler (telefonda çok daha hızlı)
+    for (const [col, lw] of [['rgba(63,208,255,.12)', 16], ['rgba(63,208,255,.22)', 10], ['#46cfff', 4], ['#c8f6ff', 1.6]]) {
+      g.strokeStyle = col; g.lineWidth = lw;
       g.beginPath(); path.forEach((p, k) => k ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke();
     }
-    g.shadowBlur = 0;
   }
   g.restore();
   g.lineJoin = 'round';
@@ -1228,6 +1235,8 @@ function update(dt) {
   rocks = rocks.filter(k => !k.dead);
 
   if (segs.size > 40) for (const [i, s] of segs) if (s.y0 > camY + H + 500) segs.delete(i);
+  // yukarıdaki duvarları önceden, karede en fazla bir parça hazırla; ekrana girerken takılmasın
+  for (let i = Math.floor(-camY / SEG) + 2, top = i + Math.ceil(H / SEG); i <= top; i++) if (!segs.has(i)) { seg(i); break; }
 
   updateParts(dt);
   shake = Math.max(0, shake - dt);
@@ -1431,7 +1440,8 @@ function drawFlyer(b) {
 }
 function monkeyRate(i) {
   const hM = i * SEG / PXM;
-  return (MODE.id === 'nopick' ? .4 : .32) * clamp(1 - hM / 900, .15, 1);
+  // ilk 40 m'de maymun yok, sonra yükseldikçe artar; ~740 m'de en yoğun hâline ulaşır
+  return (MODE.id === 'nopick' ? .4 : .32) * clamp((hM - 40) / 700, 0, 1);
 }
 function monkeyPos(side, f) { const y = f.y0 + Math.sin(time * .8 + f.ph) * 34; return [edgeAt(side, y) - side * 20, y]; }
 function monkeyAt(side, y) {
@@ -3481,7 +3491,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sta
 // ---------- döngü ----------
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(1 / 30, (now - last) / 1000); last = now;
+  const raw = now - last;
+  if (state === 'play' && QLVL < 2 && raw < 100) {
+    fAvg = fAvg * .95 + raw * .05;
+    slowT = fAvg > 24 ? slowT + raw : 0;
+    if (slowT > 2000) lowerQuality();  // 2 sn boyunca ~40 FPS altı
+  }
+  const dt = Math.min(1 / 30, raw / 1000); last = now;
   if (hint && state === 'play') { hint.life -= dt; if (hint.life <= 0) hint = null; }
   update(hint && hint.slow && state === 'play' ? dt * .35 : dt);
   render();
