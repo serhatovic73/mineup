@@ -3115,8 +3115,8 @@ function admob() {
   if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
   if (!ADMOB) ADMOB = (C.Plugins && C.Plugins.AdMob) || (C.registerPlugin ? C.registerPlugin('AdMob') : null);
   if (ADMOB && !admobReady) admobReady = (async () => {
-    // geniş kitleye uygun reklamlar (oyun çocukları da çekebilir)
-    await ADMOB.initialize({ maxAdContentRating: 'ParentalGuidance' });
+    // iOS: Apple'ın reklam takip izni (ATT) reklam altyapısı açılmadan, yani veri toplanmadan önce sorulur
+    if (IS_IOS) await requestATT(ADMOB);
     // AB/İngiltere/İsviçre: Google'ın onay formu (UMP). Onay gerekmeyen ülkelerde form hiç açılmaz.
     try {
       let info = await ADMOB.requestConsentInfo();
@@ -3124,14 +3124,24 @@ function admob() {
       adsAllowed = info.canRequestAds !== false;
       adPrivacy = info.privacyOptionsRequirementStatus === 'REQUIRED';
     } catch (e) {}
-    // iOS: Apple'ın reklam takip izni (ATT) penceresi ilk açılışta bir kez sorulur
-    if (IS_IOS) {
-      const st = await ADMOB.trackingAuthorizationStatus();
-      if (st && st.status === 'notDetermined') await ADMOB.requestTrackingAuthorization();
-    }
+    // geniş kitleye uygun reklamlar (oyun çocukları da çekebilir)
+    await ADMOB.initialize({ maxAdContentRating: 'ParentalGuidance' });
     if (adsAllowed) { preloadRewarded(); preloadInterstitial(); }
   })().catch(() => {});
   return ADMOB;
+}
+// iOS, uygulama tam açılmadan (aktif değilken) istenen ATT penceresini sessizce atlar: biraz bekleyip
+// ekran görünürken sorar, pencere çıkmadıysa yeniden dener; olmazsa ilk dokunuşta bir kez daha sorar
+async function requestATT(A) {
+  const status = async () => { try { const s = await A.trackingAuthorizationStatus(); return s && s.status; } catch (e) { return null; } };
+  const ask = async () => { if (await status() !== 'notDetermined') return true; try { await A.requestTrackingAuthorization(); } catch (e) {} return await status() !== 'notDetermined'; };
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (document.visibilityState !== 'visible') await new Promise(r => document.addEventListener('visibilitychange', r, { once: true }));
+    if (await ask()) return;
+  }
+  await new Promise(r => window.addEventListener('pointerdown', r, { once: true }));
+  await ask();
 }
 function finishRun() { endRun(endKind); setScreen('over'); overT = 0; maybeInterstitial(); }
 // reklamlar önceden yüklenir: oyuncu "izle" dediğinde beklemeden açılır, yüklenemeyenler gösterimde yeniden denenir
